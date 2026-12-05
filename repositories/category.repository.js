@@ -52,6 +52,9 @@ class CategoryRepository extends BaseRepository {
 
     if (parent_category_id === 'null' || parent_category_id === 'root') {
       filter.parent_category_id = null;
+    } else if (parent_category_id === 'sub' || parent_category_id === 'subcategory') {
+      // Any non-root category (has a parent)
+      filter.parent_category_id = { $ne: null };
     } else if (parent_category_id) {
       filter.parent_category_id = parent_category_id;
     }

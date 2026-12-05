@@ -18,6 +18,7 @@ import { PRODUCT_STATUS } from '../constants/product.constants.js';
 import { VENDOR_STATUS } from '../constants/vendor.constants.js';
 import {
   ROOT_CATEGORIES,
+  SUBCATEGORIES,
   LEGACY_CATEGORY_ALIASES,
   SAMPLE_PRODUCTS,
   SAMPLE_COUPONS,
@@ -72,60 +73,124 @@ const ensureUser = async ({ email, name, phone, password, role_id, preferred_lan
   return user;
 };
 
-const seedCategories = async (adminUserId) => {
-  logger.info('Seeding North Karnataka categories…');
-  const slugToId = new Map();
-  for (const category of [...ROOT_CATEGORIES, ...LEGACY_CATEGORY_ALIASES]) {
-    let existing = await categoryRepository.getCategoryBySlug(category.category_slug);
-    if (!existing) {
-      existing = await categoryRepository.createCategory(
-        { ...category, status: 'active' },
-        adminUserId,
-      );
-      logger.info('Category created', { slug: category.category_slug });
-    } else {
-      await categoryRepository.updateCategory(existing.category_id, {
-        name_en: category.name_en,
-        name_kn: category.name_kn,
-        name_hi: category.name_hi,
-        display_order: category.display_order,
-        status: 'active',
-      });
-    }
-    const fresh = await categoryRepository.getCategoryBySlug(category.category_slug);
-    if (fresh) slugToId.set(fresh.category_slug, fresh.category_id);
+const upsertCategory = async (category, adminUserId, slugToId) => {
+  let existing = await categoryRepository.getCategoryBySlug(category.category_slug);
+  if (!existing) {
+    existing = await categoryRepository.createCategory(
+      { ...category, status: 'active' },
+      adminUserId,
+    );
+    logger.info('Category created', {
+      slug: category.category_slug,
+      parent: category.parent_category_id || null,
+    });
+  } else {
+    await categoryRepository.updateCategory(existing.category_id, {
+      name_en: category.name_en,
+      name_kn: category.name_kn,
+      name_hi: category.name_hi,
+      description_en: category.description_en || '',
+      display_order: category.display_order,
+      parent_category_id: category.parent_category_id ?? null,
+      status: 'active',
+    });
   }
+  const fresh = await categoryRepository.getCategoryBySlug(category.category_slug);
+  if (fresh) slugToId.set(fresh.category_slug, fresh.category_id);
+};
+
+const seedCategories = async (adminUserId) => {
+  logger.info('Seeding North Karnataka categories & subcategories…');
+  const slugToId = new Map();
+
+  for (const category of [...ROOT_CATEGORIES, ...LEGACY_CATEGORY_ALIASES]) {
+    await upsertCategory({ ...category, parent_category_id: null }, adminUserId, slugToId);
+  }
+
+  for (const child of SUBCATEGORIES) {
+    const parentId = slugToId.get(child.parent_slug);
+    if (!parentId) {
+      logger.warn('Skipping subcategory — parent missing', {
+        slug: child.category_slug,
+        parent_slug: child.parent_slug,
+      });
+      continue;
+    }
+    const { parent_slug, ...rest } = child;
+    await upsertCategory(
+      { ...rest, parent_category_id: parentId },
+      adminUserId,
+      slugToId,
+    );
+  }
+
   return slugToId;
+};
+
+/** Resolve subcategory + parent root (+ extras/legacy) so parent pages still list products. */
+const resolveProductCategoryIds = (item, slugToId) => {
+  const ids = new Set();
+  const primary = slugToId.get(item.category_slug);
+  if (primary) ids.add(primary);
+
+  const sub = SUBCATEGORIES.find((c) => c.category_slug === item.category_slug);
+  if (sub) {
+    const parentId = slugToId.get(sub.parent_slug);
+    if (parentId) ids.add(parentId);
+  }
+
+  for (const slug of item.extra_category_slugs || []) {
+    const id = slugToId.get(slug);
+    if (id) ids.add(id);
+    const extraSub = SUBCATEGORIES.find((c) => c.category_slug === slug);
+    if (extraSub) {
+      const parentId = slugToId.get(extraSub.parent_slug);
+      if (parentId) ids.add(parentId);
+    }
+  }
+
+  // Legacy alias attachment for older homepage heuristics / links
+  if (
+    (item.category_slug === 'raw-grains-millets' || item.category_slug === 'grain-atta-ready') &&
+    slugToId.get('traditional-grains-cereals')
+  ) {
+    ids.add(slugToId.get('traditional-grains-cereals'));
+  }
+  if (
+    (item.category_slug === 'nk-ready-mixes' || item.category_slug === 'nk-specialty-ingredients') &&
+    slugToId.get('north-karnataka-specials')
+  ) {
+    ids.add(slugToId.get('north-karnataka-specials'));
+  }
+
+  return [...ids];
 };
 
 const seedProducts = async (adminUserId, slugToId) => {
   logger.info('Seeding sample products with variants & stock…');
   let created = 0;
+  let updated = 0;
   let skipped = 0;
 
   for (const item of SAMPLE_PRODUCTS) {
-    const existing = await productRepository.getProductBySku(item.sku);
-    if (existing) {
+    const categoryIds = resolveProductCategoryIds(item, slugToId);
+    if (!categoryIds.length) {
+      logger.warn('Skipping product — category missing', {
+        sku: item.sku,
+        category_slug: item.category_slug,
+      });
       skipped += 1;
       continue;
     }
 
-    const categoryId = slugToId.get(item.category_slug);
-    if (!categoryId) {
-      logger.warn('Skipping product — category missing', { sku: item.sku, category_slug: item.category_slug });
+    const existing = await productRepository.getProductBySku(item.sku);
+    if (existing) {
+      await productRepository.updateProduct(existing.product_id, {
+        category_ids: categoryIds,
+        updated_by: adminUserId,
+      });
+      updated += 1;
       continue;
-    }
-
-    // Also attach legacy twin categories when present (homepage slug heuristics).
-    const categoryIds = [categoryId];
-    if (item.category_slug === 'grains-millets' && slugToId.get('traditional-grains-cereals')) {
-      categoryIds.push(slugToId.get('traditional-grains-cereals'));
-    }
-    if (
-      item.category_slug === 'traditional-north-karnataka-products' &&
-      slugToId.get('north-karnataka-specials')
-    ) {
-      categoryIds.push(slugToId.get('north-karnataka-specials'));
     }
 
     await productService.createProduct(
@@ -162,7 +227,12 @@ const seedProducts = async (adminUserId, slugToId) => {
     logger.info('Product created', { sku: item.sku });
   }
 
-  logger.info('Products seed summary', { created, skipped, total: SAMPLE_PRODUCTS.length });
+  logger.info('Products seed summary', {
+    created,
+    updated,
+    skipped,
+    total: SAMPLE_PRODUCTS.length,
+  });
 };
 
 const seedCoupons = async (adminUserId) => {

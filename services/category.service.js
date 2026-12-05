@@ -32,13 +32,25 @@ const buildTree = (categories, language) => {
   return attach(byParent.get('root') || []);
 };
 
+const assertRootParent = async (parentId) => {
+  const parent = await categoryRepository.getCategoryById(parentId);
+  if (!parent) {
+    throw new AppError(CATEGORY_MESSAGES.PARENT_NOT_FOUND, HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
+  }
+  if (parent.parent_category_id) {
+    throw new AppError(
+      CATEGORY_MESSAGES.PARENT_MUST_BE_ROOT,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.BUSINESS_VALIDATION_ERROR,
+    );
+  }
+  return parent;
+};
+
 export const createCategory = async (payload, userId) => {
   try {
     if (payload.parent_category_id) {
-      const parent = await categoryRepository.getCategoryById(payload.parent_category_id);
-      if (!parent) {
-        throw new AppError(CATEGORY_MESSAGES.PARENT_NOT_FOUND, HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
-      }
+      await assertRootParent(payload.parent_category_id);
     }
 
     const slug = payload.category_slug ? slugify(payload.category_slug) : slugify(payload.name_en);
@@ -63,6 +75,103 @@ export const createCategory = async (payload, userId) => {
     logger.error('createCategory service failed', { error: error.message });
     throw error;
   }
+};
+
+/** Root categories only (parent_category_id = null). */
+export const createRootCategory = async (payload, userId) => {
+  const { parent_category_id: _ignored, ...rest } = payload || {};
+  return createCategory({ ...rest, parent_category_id: null }, userId);
+};
+
+/** Subcategories require a root parent. */
+export const createSubcategory = async (payload, userId) => {
+  if (!payload?.parent_category_id) {
+    throw new AppError(
+      CATEGORY_MESSAGES.SUBCATEGORY_PARENT_REQUIRED,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+  }
+  await assertRootParent(payload.parent_category_id);
+  return createCategory(payload, userId);
+};
+
+export const listRootCategories = async (query = {}) =>
+  getAllCategories({ ...query, parent_category_id: 'root', tree: false });
+
+export const listSubcategories = async (query = {}) => {
+  const parentFilter = query.parent_category_id || 'sub';
+  return getAllCategories({ ...query, parent_category_id: parentFilter, tree: false });
+};
+
+export const getSubcategoryById = async (categoryId, query = {}) => {
+  const category = await getCategoryById(categoryId, query);
+  if (!category.parent_category_id) {
+    throw new AppError(
+      CATEGORY_MESSAGES.NOT_A_SUBCATEGORY,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.BUSINESS_VALIDATION_ERROR,
+    );
+  }
+  return category;
+};
+
+export const updateSubcategory = async (categoryId, payload, userId) => {
+  const existing = await categoryRepository.getCategoryById(categoryId);
+  if (!existing) {
+    throw new AppError(CATEGORY_MESSAGES.SUBCATEGORY_NOT_FOUND, HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
+  }
+  if (!existing.parent_category_id) {
+    throw new AppError(
+      CATEGORY_MESSAGES.NOT_A_SUBCATEGORY,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.BUSINESS_VALIDATION_ERROR,
+    );
+  }
+
+  const nextParent = payload.parent_category_id ?? existing.parent_category_id;
+  if (!nextParent) {
+    throw new AppError(
+      CATEGORY_MESSAGES.SUBCATEGORY_PARENT_REQUIRED,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+    );
+  }
+  await assertRootParent(nextParent);
+
+  return updateCategory(categoryId, { ...payload, parent_category_id: nextParent }, userId);
+};
+
+export const updateRootCategory = async (categoryId, payload, userId) => {
+  const existing = await categoryRepository.getCategoryById(categoryId);
+  if (!existing) {
+    throw new AppError(CATEGORY_MESSAGES.CATEGORY_NOT_FOUND, HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
+  }
+  if (existing.parent_category_id) {
+    throw new AppError(
+      CATEGORY_MESSAGES.NOT_A_ROOT_CATEGORY,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.BUSINESS_VALIDATION_ERROR,
+    );
+  }
+
+  const { parent_category_id: _ignored, ...rest } = payload || {};
+  return updateCategory(categoryId, { ...rest, parent_category_id: null }, userId);
+};
+
+export const deleteSubcategory = async (categoryId, userId) => {
+  const existing = await categoryRepository.getCategoryById(categoryId);
+  if (!existing) {
+    throw new AppError(CATEGORY_MESSAGES.SUBCATEGORY_NOT_FOUND, HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
+  }
+  if (!existing.parent_category_id) {
+    throw new AppError(
+      CATEGORY_MESSAGES.NOT_A_SUBCATEGORY,
+      HTTP_STATUS.BAD_REQUEST,
+      ERROR_CODES.BUSINESS_VALIDATION_ERROR,
+    );
+  }
+  return deleteCategory(categoryId, userId);
 };
 
 export const getAllCategories = async (query = {}) => {
@@ -250,6 +359,14 @@ export const deleteCategory = async (categoryId, userId) => {
 
 export default {
   createCategory,
+  createRootCategory,
+  createSubcategory,
+  listRootCategories,
+  listSubcategories,
+  getSubcategoryById,
+  updateRootCategory,
+  updateSubcategory,
+  deleteSubcategory,
   getAllCategories,
   getPublicCategories,
   getCategoryById,
