@@ -46,6 +46,17 @@ class UserRepository extends BaseRepository {
     }
   }
 
+  /** Find by any common Indian phone storage format. */
+  async getUserByPhoneFlexible(phone) {
+    const { phoneLookupCandidates } = await import('../utils/phone.util.js');
+    const candidates = phoneLookupCandidates(phone);
+    for (const candidate of candidates) {
+      const user = await this.getUserByPhone(candidate);
+      if (user && !user.is_deleted) return user;
+    }
+    return null;
+  }
+
   async updateUser(userId, updates) {
     try {
       return await this.updateItem(

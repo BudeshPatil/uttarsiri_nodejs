@@ -4,6 +4,8 @@ import logger from '../config/logger.js';
 import permissionRepository from '../repositories/permission.repository.js';
 import roleRepository from '../repositories/role.repository.js';
 import userRepository from '../repositories/user.repository.js';
+import customerRepository from '../repositories/customer.repository.js';
+import customerGroupRepository from '../repositories/customerGroup.repository.js';
 import categoryRepository from '../repositories/category.repository.js';
 import productRepository from '../repositories/product.repository.js';
 import couponRepository from '../repositories/coupon.repository.js';
@@ -14,7 +16,10 @@ import { hashPassword } from '../utils/password.util.js';
 import { CATEGORY_PERMISSIONS } from '../constants/category.constants.js';
 import { PRODUCT_PERMISSIONS } from '../constants/product.constants.js';
 import { INVENTORY_PERMISSIONS } from '../constants/inventory.constants.js';
+import { CUSTOMER_PERMISSIONS } from '../constants/customer.constants.js';
+import { CUSTOMER_GROUP_PERMISSIONS } from '../constants/customerGroup.constants.js';
 import { PRODUCT_STATUS } from '../constants/product.constants.js';
+import { CUSTOMER_STATUS } from '../constants/customer.constants.js';
 import { VENDOR_STATUS } from '../constants/vendor.constants.js';
 import {
   ROOT_CATEGORIES,
@@ -37,6 +42,45 @@ const COMMERCE_PERMISSIONS = [
   { code: PRODUCT_PERMISSIONS.DELETE, name: 'Delete Products', module: 'PRODUCTS' },
   { code: INVENTORY_PERMISSIONS.READ, name: 'Read Inventory', module: 'INVENTORY' },
   { code: INVENTORY_PERMISSIONS.UPDATE, name: 'Update Inventory', module: 'INVENTORY' },
+  { code: CUSTOMER_PERMISSIONS.CREATE, name: 'Create Customers', module: 'CUSTOMERS' },
+  { code: CUSTOMER_PERMISSIONS.READ, name: 'Read Customers', module: 'CUSTOMERS' },
+  { code: CUSTOMER_PERMISSIONS.UPDATE, name: 'Update Customers', module: 'CUSTOMERS' },
+  { code: CUSTOMER_PERMISSIONS.DELETE, name: 'Delete Customers', module: 'CUSTOMERS' },
+  { code: CUSTOMER_GROUP_PERMISSIONS.CREATE, name: 'Create Customer Groups', module: 'CUSTOMER_GROUPS' },
+  { code: CUSTOMER_GROUP_PERMISSIONS.READ, name: 'Read Customer Groups', module: 'CUSTOMER_GROUPS' },
+  { code: CUSTOMER_GROUP_PERMISSIONS.UPDATE, name: 'Update Customer Groups', module: 'CUSTOMER_GROUPS' },
+  { code: CUSTOMER_GROUP_PERMISSIONS.DELETE, name: 'Delete Customer Groups', module: 'CUSTOMER_GROUPS' },
+];
+
+const SAMPLE_CUSTOMER_GROUPS = [
+  {
+    group_name: 'Retail',
+    group_code: 'RETAIL',
+    description: 'Default storefront shoppers',
+    discount_percent: 0,
+    display_order: 1,
+  },
+  {
+    group_name: 'Wholesale',
+    group_code: 'WHOLESALE',
+    description: 'Bulk / kirana buyers with trade pricing',
+    discount_percent: 5,
+    display_order: 2,
+  },
+  {
+    group_name: 'VIP',
+    group_code: 'VIP',
+    description: 'Loyalty and high-frequency customers',
+    discount_percent: 8,
+    display_order: 3,
+  },
+  {
+    group_name: 'Institutional',
+    group_code: 'INSTITUTIONAL',
+    description: 'Hotels, hostels, offices and canteens',
+    discount_percent: 10,
+    display_order: 4,
+  },
 ];
 
 const ensureRole = async (role_code, role_name, description, permissions) => {
@@ -258,6 +302,182 @@ const seedCoupons = async (adminUserId) => {
   }
 };
 
+const seedCustomerGroups = async (adminUserId) => {
+  logger.info('Seeding customer groups…');
+  const codeToId = new Map();
+  for (const group of SAMPLE_CUSTOMER_GROUPS) {
+    let existing = await customerGroupRepository.getGroupByCode(group.group_code);
+    if (!existing) {
+      existing = await customerGroupRepository.createGroup(group, adminUserId);
+      logger.info('Customer group created', { code: group.group_code });
+    } else {
+      await customerGroupRepository.updateGroup(existing.group_id, {
+        group_name: group.group_name,
+        description: group.description,
+        discount_percent: group.discount_percent,
+        display_order: group.display_order,
+        status: 'active',
+        updated_by: adminUserId,
+      });
+      existing = await customerGroupRepository.getGroupByCode(group.group_code);
+    }
+    codeToId.set(group.group_code, existing.group_id);
+  }
+  return codeToId;
+};
+
+const ensureCustomer = async ({
+  email,
+  name,
+  phone,
+  password,
+  customer_group_id,
+  preferred_language = 'en',
+  city = null,
+  notes = '',
+}) => {
+  let customer = await customerRepository.getCustomerByEmail(email);
+  if (customer) {
+    logger.info('Customer already exists', { email });
+    if (customer_group_id && customer.customer_group_id !== customer_group_id) {
+      await customerRepository.updateCustomer(customer.customer_id, {
+        customer_group_id,
+      });
+      customer = await customerRepository.getCustomerById(customer.customer_id);
+    }
+    return customer;
+  }
+
+  customer = await customerRepository.createCustomer({
+    name,
+    email,
+    phone,
+    password: await hashPassword(password),
+    customer_group_id: customer_group_id || null,
+    preferred_language,
+    city,
+    notes,
+    status: CUSTOMER_STATUS.ACTIVE,
+  });
+  logger.info('Customer created', { email, group: customer_group_id });
+  return customer;
+};
+
+/** Move legacy users that had CUSTOMER role into the customers collection. */
+const migrateLegacyCustomerUsers = async (customerRoleId, groupCodeToId) => {
+  if (!customerRoleId) return 0;
+
+  const retailGroupId = groupCodeToId.get('RETAIL');
+  const listed = await userRepository.listUsers({
+    roleId: customerRoleId,
+    limit: 200,
+    skip: 0,
+  });
+
+  let migrated = 0;
+  for (const user of listed.items || []) {
+    if (user.is_deleted) continue;
+
+    const existingCustomer =
+      (await customerRepository.getCustomerByEmail(user.email)) ||
+      (await customerRepository.getCustomerByPhoneFlexible(user.phone));
+
+    if (!existingCustomer) {
+      await customerRepository.createCustomer({
+        customer_id: user.user_id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        password: user.password,
+        customer_group_id: retailGroupId || null,
+        preferred_language: user.preferred_language || 'en',
+        status: CUSTOMER_STATUS.ACTIVE,
+        profile_image: user.profile_image || null,
+        last_login: user.last_login || null,
+        refresh_token: user.refresh_token || null,
+      });
+      migrated += 1;
+      logger.info('Migrated legacy customer user → customers', { email: user.email });
+    }
+
+    await userRepository.softDeleteUser(user.user_id, 'seed-migration');
+  }
+
+  return migrated;
+};
+
+const seedSampleCustomers = async (groupCodeToId) => {
+  logger.info('Seeding sample customers…');
+  const defaultPassword = process.env.SEED_CUSTOMER_PASSWORD || 'Customer@12345';
+
+  const samples = [
+    {
+      email: process.env.SEED_CUSTOMER_EMAIL || 'customer@uttarsiri.com',
+      name: 'Demo Customer',
+      phone: process.env.SEED_CUSTOMER_PHONE || '9777777777',
+      password: defaultPassword,
+      group: 'RETAIL',
+      city: 'Hubballi',
+      preferred_language: 'en',
+      notes: 'Primary demo storefront account',
+    },
+    {
+      email: 'priya.hubballi@uttarsiri.com',
+      name: 'Priya Desai',
+      phone: '9876500001',
+      password: defaultPassword,
+      group: 'RETAIL',
+      city: 'Hubballi',
+      preferred_language: 'kn',
+    },
+    {
+      email: 'ramesh.belagavi@uttarsiri.com',
+      name: 'Ramesh Patil',
+      phone: '9876500002',
+      password: defaultPassword,
+      group: 'WHOLESALE',
+      city: 'Belagavi',
+      preferred_language: 'kn',
+      notes: 'Kirana wholesale buyer',
+    },
+    {
+      email: 'anjali.dharwad@uttarsiri.com',
+      name: 'Anjali Kulkarni',
+      phone: '9876500003',
+      password: defaultPassword,
+      group: 'VIP',
+      city: 'Dharwad',
+      preferred_language: 'en',
+    },
+    {
+      email: 'canteen.kalaburagi@uttarsiri.com',
+      name: 'Kalaburagi Hostel Canteen',
+      phone: '9876500004',
+      password: defaultPassword,
+      group: 'INSTITUTIONAL',
+      city: 'Kalaburagi',
+      preferred_language: 'hi',
+      notes: 'Monthly institutional orders',
+    },
+  ];
+
+  const created = [];
+  for (const sample of samples) {
+    const customer = await ensureCustomer({
+      email: sample.email,
+      name: sample.name,
+      phone: sample.phone,
+      password: sample.password,
+      customer_group_id: groupCodeToId.get(sample.group) || null,
+      preferred_language: sample.preferred_language,
+      city: sample.city,
+      notes: sample.notes || '',
+    });
+    created.push(customer.email);
+  }
+  return created;
+};
+
 const seedDemoVendor = async (adminUserId, vendorRoleId) => {
   const email = process.env.SEED_VENDOR_EMAIL || 'vendor@uttarsiri.com';
   const password = process.env.SEED_VENDOR_PASSWORD || 'Vendor@12345';
@@ -334,13 +554,38 @@ const run = async () => {
     adminRole = await roleRepository.updateRole(adminRole.role_id, { permissions: merged });
   }
 
+  const contentPerms = permissionCodes.filter((code) => !code.endsWith('_DELETE'));
+  await ensureRole(
+    'ADMIN',
+    'Admin',
+    'Operations admin for catalogue, customers and orders',
+    permissionCodes,
+  );
   await ensureRole(
     'CONTENT_MANAGER',
     'Content Manager',
     'Catalogue and content management',
-    permissionCodes.filter((code) => !code.endsWith('_DELETE')),
+    contentPerms,
   );
-  const customerRole = await ensureRole('CUSTOMER', 'Customer', 'Storefront customer account', []);
+  await ensureRole(
+    'ORDER_MANAGER',
+    'Order Manager',
+    'Order and customer support access',
+    [
+      CUSTOMER_PERMISSIONS.READ,
+      CUSTOMER_PERMISSIONS.UPDATE,
+      CUSTOMER_GROUP_PERMISSIONS.READ,
+      PRODUCT_PERMISSIONS.READ,
+      INVENTORY_PERMISSIONS.READ,
+    ],
+  );
+  // Kept for JWT/role_code compatibility only — shoppers live in `customers`, not `users`.
+  const customerRole = await ensureRole(
+    'CUSTOMER',
+    'Customer',
+    'Legacy marker — storefront accounts use customers collection',
+    [],
+  );
   const vendorRole = await ensureRole('VENDOR', 'Vendor', 'Grocery supplier portal access', []);
 
   const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@uttarsiri.com';
@@ -353,16 +598,9 @@ const run = async () => {
     role_id: adminRole.role_id,
   });
 
-  const customerEmail = process.env.SEED_CUSTOMER_EMAIL || 'customer@uttarsiri.com';
-  const customerPassword = process.env.SEED_CUSTOMER_PASSWORD || 'Customer@12345';
-  await ensureUser({
-    email: customerEmail,
-    name: 'Demo Customer',
-    phone: process.env.SEED_CUSTOMER_PHONE || '9777777777',
-    password: customerPassword,
-    role_id: customerRole.role_id,
-    preferred_language: 'en',
-  });
+  const groupCodeToId = await seedCustomerGroups(adminUser.user_id);
+  const migrated = await migrateLegacyCustomerUsers(customerRole?.role_id, groupCodeToId);
+  const customerEmails = await seedSampleCustomers(groupCodeToId);
 
   const slugToId = await seedCategories(adminUser.user_id);
   await seedProducts(adminUser.user_id, slugToId);
@@ -374,7 +612,10 @@ const run = async () => {
 
   logger.info('Seed completed successfully', {
     admin: adminEmail,
-    customer: customerEmail,
+    admin_roles: ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'ORDER_MANAGER', 'VENDOR'],
+    customer_groups: SAMPLE_CUSTOMER_GROUPS.map((g) => g.group_code),
+    customers: customerEmails,
+    migrated_legacy_customers: migrated,
     vendor: process.env.SEED_VENDOR_EMAIL || 'vendor@uttarsiri.com',
     coupons: SAMPLE_COUPONS.map((c) => c.code),
     products: SAMPLE_PRODUCTS.length,

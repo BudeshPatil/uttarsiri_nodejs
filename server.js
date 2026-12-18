@@ -15,6 +15,19 @@ process.on('uncaughtException', (err) => {
 const startServer = async () => {
   await connectDB();
 
+  try {
+    const configurationService = (await import('./services/configuration.service.js')).default;
+    const syncResult = await configurationService.syncFromEnv({ overwrite: false });
+    logger.info('Configuration catalog ready', {
+      created: syncResult.created,
+      updated: syncResult.updated,
+      skipped: syncResult.skipped,
+      total: syncResult.total,
+    });
+  } catch (error) {
+    logger.warn('Configuration sync skipped', { error: error.message });
+  }
+
   const PORT = appConfig.port;
   const server = http.createServer(app);
 

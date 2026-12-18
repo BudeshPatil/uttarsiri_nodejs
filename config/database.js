@@ -1,6 +1,7 @@
 import dns from 'dns';
 import mongoose from 'mongoose';
 import logger from './logger.js';
+import { normalizeMongoUri } from '../utils/mongo.util.js';
 
 /**
  * Node's DNS (c-ares) often fails with querySrv ECONNREFUSED on corporate/
@@ -29,16 +30,19 @@ const connectDB = async () => {
       throw new Error('MONGODB_URI is not defined in environment variables');
     }
 
-    const trimmedUri = uri.trim();
+    const trimmedUri = normalizeMongoUri(uri);
     ensureReliableDnsForAtlas(trimmedUri);
 
     await mongoose.connect(trimmedUri, {
       family: 4, // Prefer IPv4; avoids flaky IPv6 paths on some networks
+      // Standalone local Mongo rejects retryable writes; Atlas can keep defaults.
+      retryWrites: !/localhost|127\.0\.0\.1/i.test(trimmedUri),
     });
 
     logger.info('MongoDB Connected', {
       host: mongoose.connection.host,
       name: mongoose.connection.name,
+      retryWrites: !/localhost|127\.0\.0\.1/i.test(trimmedUri),
     });
   } catch (error) {
     logger.error('MongoDB Connection Error', {

@@ -3,6 +3,7 @@ import Product from '../models/product.model.js';
 import Inventory from '../models/inventory.model.js';
 import StockMovement from '../models/stockMovement.model.js';
 import User from '../models/user.model.js';
+import Customer from '../models/customer.model.js';
 import Vendor from '../models/vendor.model.js';
 import Category from '../models/category.model.js';
 import roleRepository from '../repositories/role.repository.js';
@@ -26,6 +27,10 @@ const buildOrderMatch = (query = {}) => {
   const match = { ...filter };
   if (query.vendor_id) {
     match['items.vendor_id'] = query.vendor_id;
+  }
+  const status = query.status || query.order_status;
+  if (status && status !== 'all') {
+    match.order_status = status;
   }
   return match;
 };
@@ -112,10 +117,11 @@ export const getOverview = async (query = {}) => {
     monthlySales,
     orderStatus,
     aovRow,
-    customerRole,
     vendorCount,
     inventoryStats,
     trend,
+    totalCustomers,
+    newCustomers,
   ] = await Promise.all([
     sumRevenue(scoped),
     sumRevenue(withDate(todayStart)),
@@ -135,7 +141,6 @@ export const getOverview = async (query = {}) => {
         },
       },
     ]),
-    roleRepository.getRoleByCode('CUSTOMER'),
     Vendor.countDocuments({ is_deleted: { $ne: true } }),
     Inventory.aggregate([
       {
@@ -166,6 +171,11 @@ export const getOverview = async (query = {}) => {
       { $sort: { _id: 1 } },
       { $limit: 90 },
     ]),
+    Customer.countDocuments({ is_deleted: { $ne: true } }),
+    Customer.countDocuments({
+      is_deleted: { $ne: true },
+      created_at: match.created_at || { $gte: monthStart },
+    }),
   ]);
 
   const statusMap = Object.fromEntries(orderStatus.map((s) => [s._id, s.count]));
@@ -176,22 +186,6 @@ export const getOverview = async (query = {}) => {
   const aov = aovRow[0]?.orders
     ? roundMoney(aovRow[0].revenue / aovRow[0].orders)
     : 0;
-
-  let totalCustomers = 0;
-  let newCustomers = 0;
-  if (customerRole?.role_id) {
-    totalCustomers = await User.countDocuments({
-      role_id: customerRole.role_id,
-      is_deleted: { $ne: true },
-    });
-    const newMatch = {
-      role_id: customerRole.role_id,
-      is_deleted: { $ne: true },
-    };
-    if (match.created_at) newMatch.created_at = match.created_at;
-    else newMatch.created_at = { $gte: monthStart };
-    newCustomers = await User.countDocuments(newMatch);
-  }
 
   const inv = inventoryStats[0] || {};
 
@@ -565,26 +559,16 @@ export const getInventoryReport = async (query = {}) => {
 export const getCustomersReport = async (query = {}) => {
   const { page, limit, skip } = parsePaginationQuery(query, 20);
   const { filter } = parseDateFilters(query);
-  const customerRole = await roleRepository.getRoleByCode('CUSTOMER');
-  const roleId = customerRole?.role_id;
 
-  if (!roleId) {
-    return {
-      summary: { total_customers: 0, new_customers: 0, repeat_customers: 0 },
-      customers: [],
-      pagination: buildPaginationMeta({ page, limit, count: 0, total: 0 }),
-    };
-  }
-
-  const userBase = { role_id: roleId, is_deleted: { $ne: true } };
-  const newFilter = { ...userBase };
+  const customerBase = { is_deleted: { $ne: true } };
+  const newFilter = { ...customerBase };
   if (filter.created_at) newFilter.created_at = filter.created_at;
 
   const orderMatch = buildOrderMatch(query);
 
   const [totalCustomers, newCustomers, orderStats, customerPage, totalPage] = await Promise.all([
-    User.countDocuments(userBase),
-    User.countDocuments(newFilter),
+    Customer.countDocuments(customerBase),
+    Customer.countDocuments(newFilter),
     Order.aggregate([
       { $match: nonCancelledMatch(orderMatch) },
       {
@@ -600,27 +584,41 @@ export const getCustomersReport = async (query = {}) => {
       },
       { $sort: { revenue: -1 } },
     ]),
-    User.find(userBase)
+    Customer.find(customerBase)
       .sort({ created_at: -1 })
       .skip(skip)
       .limit(limit)
-      .select({ user_id: 1, name: 1, email: 1, phone: 1, created_at: 1, preferred_language: 1, _id: 0 })
+      .select({
+        customer_id: 1,
+        name: 1,
+        email: 1,
+        phone: 1,
+        created_at: 1,
+        preferred_language: 1,
+        customer_group_id: 1,
+        city: 1,
+        status: 1,
+        _id: 0,
+      })
       .lean(),
-    User.countDocuments(userBase),
+    Customer.countDocuments(customerBase),
   ]);
 
   const repeatCustomers = orderStats.filter((c) => c.orders >= 2).length;
   const orderByCustomer = new Map(orderStats.map((c) => [c._id, c]));
 
-  const rows = customerPage.map((user) => {
-    const stats = orderByCustomer.get(user.user_id);
+  const rows = customerPage.map((customer) => {
+    const stats = orderByCustomer.get(customer.customer_id);
     return {
-      customer_id: user.user_id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      preferred_language: user.preferred_language,
-      created_at: user.created_at,
+      customer_id: customer.customer_id,
+      name: customer.name,
+      email: customer.email,
+      phone: customer.phone,
+      preferred_language: customer.preferred_language,
+      customer_group_id: customer.customer_group_id,
+      city: customer.city,
+      status: customer.status,
+      created_at: customer.created_at,
       order_count: stats?.orders || 0,
       lifetime_revenue: roundMoney(stats?.revenue),
       last_order_at: stats?.last_order_at || null,

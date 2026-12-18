@@ -1,10 +1,13 @@
 import jwt from 'jsonwebtoken';
 import userRepository from '../repositories/user.repository.js';
+import customerRepository from '../repositories/customer.repository.js';
 import roleRepository from '../repositories/role.repository.js';
 import appConfig from '../config/appConfig.js';
 import logger from '../config/logger.js';
 import { errorResponse } from '../utils/response.util.js';
 import { ERROR_CODES, HTTP_STATUS } from '../constants/error.constants.js';
+import { CUSTOMER_STATUS } from '../constants/customer.constants.js';
+import { USER_STATUS } from '../constants/user.constants.js';
 
 export const authenticateJWT = async (req, res, next) => {
   try {
@@ -24,23 +27,76 @@ export const authenticateJWT = async (req, res, next) => {
     }
 
     const decoded = jwt.verify(token, appConfig.jwt.accessSecret);
-    const user = await userRepository.getUserById(decoded.sub);
+    const actorType = decoded.actor_type || null;
 
+    // Prefer explicit actor_type; fall back for older tokens.
+    if (actorType === 'customer' || (!actorType && !(await userRepository.getUserById(decoded.sub)))) {
+      const customer = await customerRepository.getCustomerById(decoded.sub);
+      if (!customer) {
+        return errorResponse(res, HTTP_STATUS.UNAUTHORIZED, 'Invalid or expired token', ERROR_CODES.UNAUTHORIZED);
+      }
+      if (customer.status === CUSTOMER_STATUS.BLOCKED || customer.status === CUSTOMER_STATUS.INACTIVE) {
+        return errorResponse(res, HTTP_STATUS.FORBIDDEN, 'Account has been blocked', ERROR_CODES.FORBIDDEN);
+      }
+
+      req.user = {
+        user_id: customer.customer_id,
+        customer_id: customer.customer_id,
+        email: customer.email,
+        actor_type: 'customer',
+        role_id: null,
+        role_code: 'CUSTOMER',
+        permissions: [],
+        customer_group_id: customer.customer_group_id || null,
+        status: customer.status,
+      };
+
+      logger.info('Customer authentication succeeded', {
+        customer_id: customer.customer_id,
+        email: customer.email,
+      });
+      return next();
+    }
+
+    const user = await userRepository.getUserById(decoded.sub);
     if (!user || user.is_deleted) {
+      // Legacy CUSTOMER-role rows may still exist in users during migration.
+      const customer = await customerRepository.getCustomerById(decoded.sub);
+      if (customer) {
+        req.user = {
+          user_id: customer.customer_id,
+          customer_id: customer.customer_id,
+          email: customer.email,
+          actor_type: 'customer',
+          role_id: null,
+          role_code: 'CUSTOMER',
+          permissions: [],
+          customer_group_id: customer.customer_group_id || null,
+          status: customer.status,
+        };
+        return next();
+      }
       return errorResponse(res, HTTP_STATUS.UNAUTHORIZED, 'Invalid or expired token', ERROR_CODES.UNAUTHORIZED);
     }
 
+    if (user.status === USER_STATUS.BLOCKED) {
+      return errorResponse(res, HTTP_STATUS.FORBIDDEN, 'Account has been blocked', ERROR_CODES.FORBIDDEN);
+    }
+
     let permissions = decoded.permissions || [];
+    let roleCode = decoded.role_code || null;
     if (user.role_id) {
       const role = await roleRepository.getRoleById(user.role_id);
       permissions = role?.permissions || permissions;
+      roleCode = role?.role_code || roleCode;
     }
 
     req.user = {
       user_id: user.user_id,
       email: user.email,
+      actor_type: 'admin',
       role_id: user.role_id,
-      role_code: decoded.role_code,
+      role_code: roleCode,
       permissions,
       status: user.status,
     };
@@ -60,6 +116,10 @@ export const authorizeRole = (allowedRoles = []) => async (req, res, next) => {
     }
 
     if (!allowedRoles.length) return next();
+
+    if (req.user.actor_type === 'customer' && !allowedRoles.includes('CUSTOMER')) {
+      return errorResponse(res, HTTP_STATUS.FORBIDDEN, 'You do not have permission to perform this action', ERROR_CODES.FORBIDDEN);
+    }
 
     const userRole = req.user.role_code;
     if (!allowedRoles.includes(userRole)) {
@@ -81,6 +141,10 @@ export const authorizePermission = (requiredPermissions = []) => async (req, res
     }
 
     if (!requiredPermissions.length) return next();
+
+    if (req.user.actor_type === 'customer') {
+      return errorResponse(res, HTTP_STATUS.FORBIDDEN, 'You do not have permission to perform this action', ERROR_CODES.FORBIDDEN);
+    }
 
     const userPermissions = req.user.permissions || [];
     const hasPermission = requiredPermissions.every((perm) => userPermissions.includes(perm));

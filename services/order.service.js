@@ -1,4 +1,3 @@
-import mongoose from 'mongoose';
 import cartRepository from '../repositories/cart.repository.js';
 import cartService from './cart.service.js';
 import couponService from './coupon.service.js';
@@ -8,7 +7,8 @@ import couponRepository from '../repositories/coupon.repository.js';
 import inventoryRepository from '../repositories/inventory.repository.js';
 import productVariantRepository from '../repositories/productVariant.repository.js';
 import productRepository from '../repositories/product.repository.js';
-import userRepository from '../repositories/user.repository.js';
+import { getAccountById } from '../utils/account.util.js';
+import { runWithOptionalTransaction } from '../utils/mongo.util.js';
 import Inventory from '../models/inventory.model.js';
 import { snapshotAddress } from '../models/address.model.js';
 import { generateId } from '../utils/uuid.util.js';
@@ -38,14 +38,20 @@ const localizeName = (product, lang = 'en') => {
   return product.name_en || '';
 };
 
-const reserveStockAtomic = async (variantId, quantity, session) => {
+const findOneAndUpdateOptions = (session) => {
+  const options = { returnDocument: 'after' };
+  if (session) options.session = session;
+  return options;
+};
+
+const reserveStockAtomic = async (variantId, quantity, session = null) => {
   const inventory = await Inventory.findOneAndUpdate(
     { variant_id: variantId, available_stock: { $gte: quantity } },
     {
       $inc: { available_stock: -quantity, reserved_stock: quantity },
       $set: { updated_at: new Date().toISOString() },
     },
-    { new: true, session },
+    findOneAndUpdateOptions(session),
   );
 
   if (!inventory) {
@@ -61,14 +67,14 @@ const reserveStockAtomic = async (variantId, quantity, session) => {
   return inventory;
 };
 
-const releaseStockAtomic = async (variantId, quantity, session) => {
+const releaseStockAtomic = async (variantId, quantity, session = null) => {
   const inventory = await Inventory.findOneAndUpdate(
     { variant_id: variantId, reserved_stock: { $gte: quantity } },
     {
       $inc: { available_stock: quantity, reserved_stock: -quantity },
       $set: { updated_at: new Date().toISOString() },
     },
-    { new: true, session },
+    findOneAndUpdateOptions(session),
   );
   if (inventory) {
     await productVariantRepository.syncStockQuantity(variantId, inventory.available_stock);
@@ -148,7 +154,10 @@ export const getCheckoutQuote = async (
     }
   }
 
-  const user = await userRepository.getUserById(userId);
+  const user = await getAccountById(userId);
+  if (!user) {
+    throw new AppError('User not found', HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
+  }
 
   const paymentConfig = paymentService.getPaymentConfig();
 
@@ -188,7 +197,7 @@ export const createOrder = async (userId, payload = {}) => {
     if (existing) return existing;
   }
 
-  const user = await userRepository.getUserById(userId);
+  const user = await getAccountById(userId);
   if (!user) {
     throw new AppError('User not found', HTTP_STATUS.NOT_FOUND, ERROR_CODES.NOT_FOUND);
   }
@@ -225,17 +234,12 @@ export const createOrder = async (userId, payload = {}) => {
   const sequence = (await orderRepository.countTodayOrders()) + 1;
   const orderNumber = buildOrderNumber(sequence);
 
-  const session = await mongoose.startSession();
   let createdOrder;
-
   try {
-    await session.withTransaction(async () => {
+    createdOrder = await runWithOptionalTransaction(async (session) => {
       if (idempotency_key) {
         const duplicate = await orderRepository.getByIdempotencyKey(userId, idempotency_key);
-        if (duplicate) {
-          createdOrder = duplicate;
-          return;
-        }
+        if (duplicate) return duplicate;
       }
 
       const reserved = [];
@@ -244,7 +248,7 @@ export const createOrder = async (userId, payload = {}) => {
         reserved.push({ line, inventory });
       }
 
-      createdOrder = await orderRepository.createOrder(
+      const order = await orderRepository.createOrder(
         {
           order_number: orderNumber,
           customer_id: userId,
@@ -270,7 +274,8 @@ export const createOrder = async (userId, payload = {}) => {
       }
 
       // Attach for post-commit movement logging
-      createdOrder._reserved = reserved;
+      order._reserved = reserved;
+      return order;
     });
   } catch (error) {
     logger.error('createOrder failed', { error: error.message, userId });
@@ -281,8 +286,6 @@ export const createOrder = async (userId, payload = {}) => {
       throw new AppError(ORDER_MESSAGES.DUPLICATE_ORDER, HTTP_STATUS.CONFLICT, ERROR_CODES.RESOURCE_ALREADY_EXISTS);
     }
     throw error;
-  } finally {
-    session.endSession();
   }
 
   try {
@@ -367,62 +370,59 @@ export const cancelCustomerOrder = async (userId, orderId, reason = '') => {
     throw new AppError(ORDER_MESSAGES.CANCEL_NOT_ALLOWED, HTTP_STATUS.BAD_REQUEST, ERROR_CODES.BUSINESS_VALIDATION_ERROR);
   }
 
-  const session = await mongoose.startSession();
-  try {
-    const released = [];
-    await session.withTransaction(async () => {
-      for (const line of order.items || []) {
-        const inventory = await releaseStockAtomic(line.variant_id, line.quantity, session);
-        if (inventory) released.push({ line, inventory });
-      }
-
-      await orderRepository.updateOrder(
-        order.order_id,
-        {
-          order_status: ORDER_STATUS.CANCELLED,
-          cancellation_reason: reason || 'Cancelled by customer',
-          cancelled_at: new Date().toISOString(),
-          // Paid orders stay paid until a verified refund event updates status.
-          payment_status: order.payment_status,
-        },
-        session,
-      );
-    });
-
-    if (order.payment_status === PAYMENT_STATUS.PAID && paymentService.isOnlineMethod(order.payment_method)) {
-      try {
-        await paymentService.refundPayment(userId, {
-          order_id: order.order_id,
-          reason: reason || 'Order cancelled by customer',
-        });
-      } catch (refundError) {
-        logger.warn('cancelCustomerOrder refund failed', {
-          order_id: order.order_id,
-          error: refundError.message,
-        });
-      }
+  const released = await runWithOptionalTransaction(async (session) => {
+    const rows = [];
+    for (const line of order.items || []) {
+      const inventory = await releaseStockAtomic(line.variant_id, line.quantity, session);
+      if (inventory) rows.push({ line, inventory });
     }
 
-    for (const entry of released) {
-      const { line, inventory } = entry;
-      await inventoryRepository.createStockMovement(
-        {
-          variant_id: line.variant_id,
-          product_id: line.product_id,
-          movement_type: STOCK_MOVEMENT_TYPES.RELEASE,
-          quantity: line.quantity,
-          previous_available: inventory.available_stock - line.quantity,
-          new_available: inventory.available_stock,
-          previous_reserved: inventory.reserved_stock + line.quantity,
-          new_reserved: inventory.reserved_stock,
-          reason: `Cancel order ${order.order_number}`,
-          reference_id: order.order_id,
-        },
-        userId,
-      );
+    await orderRepository.updateOrder(
+      order.order_id,
+      {
+        order_status: ORDER_STATUS.CANCELLED,
+        cancellation_reason: reason || 'Cancelled by customer',
+        cancelled_at: new Date().toISOString(),
+        // Paid orders stay paid until a verified refund event updates status.
+        payment_status: order.payment_status,
+      },
+      session,
+    );
+
+    return rows;
+  });
+
+  if (order.payment_status === PAYMENT_STATUS.PAID && paymentService.isOnlineMethod(order.payment_method)) {
+    try {
+      await paymentService.refundPayment(userId, {
+        order_id: order.order_id,
+        reason: reason || 'Order cancelled by customer',
+      });
+    } catch (refundError) {
+      logger.warn('cancelCustomerOrder refund failed', {
+        order_id: order.order_id,
+        error: refundError.message,
+      });
     }
-  } finally {
-    session.endSession();
+  }
+
+  for (const entry of released || []) {
+    const { line, inventory } = entry;
+    await inventoryRepository.createStockMovement(
+      {
+        variant_id: line.variant_id,
+        product_id: line.product_id,
+        movement_type: STOCK_MOVEMENT_TYPES.RELEASE,
+        quantity: line.quantity,
+        previous_available: inventory.available_stock - line.quantity,
+        new_available: inventory.available_stock,
+        previous_reserved: inventory.reserved_stock + line.quantity,
+        new_reserved: inventory.reserved_stock,
+        reason: `Cancel order ${order.order_number}`,
+        reference_id: order.order_id,
+      },
+      userId,
+    );
   }
 
   return orderRepository.getById(orderId);

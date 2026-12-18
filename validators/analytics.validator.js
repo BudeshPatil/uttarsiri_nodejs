@@ -26,6 +26,8 @@ export const analyticsQuerySchema = z.object({
     limit: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().max(100).optional()),
     section: z.preprocess(emptyToUndefined, z.enum(ANALYTICS_SECTIONS).optional()),
     format: z.preprocess(emptyToUndefined, z.enum(['json', 'csv', 'xlsx']).optional()),
+    status: z.preprocess(emptyToUndefined, z.string().optional()),
+    order_status: z.preprocess(emptyToUndefined, z.string().optional()),
   }),
 });
 

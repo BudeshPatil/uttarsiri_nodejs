@@ -14,6 +14,19 @@ export const register = async (req, res, next) => {
   }
 };
 
+export const sendCustomerRegistrationOtp = async (req, res, next) => {
+  try {
+    const result = await authService.sendCustomerRegistrationOtp(req.body);
+    return successResponse(res, HTTP_STATUS.OK, result.message, {
+      email: result.email,
+      expiresMinutes: result.expiresMinutes,
+    });
+  } catch (error) {
+    logger.error('sendCustomerRegistrationOtp controller failed', { error: error.message });
+    return next(error);
+  }
+};
+
 export const registerCustomer = async (req, res, next) => {
   try {
     const result = await authService.registerCustomer(req.body);
@@ -31,7 +44,7 @@ export const registerCustomer = async (req, res, next) => {
 
 export const getProfile = async (req, res, next) => {
   try {
-    const user = await authService.getProfile(req.user.user_id);
+    const user = await authService.getProfile(req.user.user_id, req.user.actor_type);
     return successResponse(res, HTTP_STATUS.OK, AUTH_MESSAGES.PROFILE_FETCHED, { user });
   } catch (error) {
     return next(error);
@@ -40,7 +53,11 @@ export const getProfile = async (req, res, next) => {
 
 export const updateProfile = async (req, res, next) => {
   try {
-    const user = await authService.updateProfile(req.user.user_id, req.body);
+    const user = await authService.updateProfile(
+      req.user.user_id,
+      req.body,
+      req.user.actor_type,
+    );
     return successResponse(res, HTTP_STATUS.OK, AUTH_MESSAGES.PROFILE_UPDATED, { user });
   } catch (error) {
     return next(error);
@@ -59,7 +76,7 @@ export const login = async (req, res, next) => {
 
 export const logout = async (req, res, next) => {
   try {
-    const result = await authService.logout(req.user.user_id);
+    const result = await authService.logout(req.user.user_id, req.user.actor_type);
     return successResponse(res, HTTP_STATUS.OK, result.message);
   } catch (error) {
     logger.error('logout controller failed', { error: error.message });
@@ -99,6 +116,7 @@ export const refresh = async (req, res, next) => {
 
 export default {
   register,
+  sendCustomerRegistrationOtp,
   registerCustomer,
   getProfile,
   updateProfile,

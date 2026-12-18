@@ -6,10 +6,27 @@ import projectRepository from '../repositories/project.repository.js';
 import blogRepository from '../repositories/blog.repository.js';
 import testimonialRepository from '../repositories/testimonial.repository.js';
 import contactRepository from '../repositories/contact.repository.js';
+import Cart from '../models/cart.model.js';
+import Wishlist from '../models/wishlist.model.js';
+import Customer from '../models/customer.model.js';
 import analyticsService from './analytics.service.js';
 import { USER_STATUS } from '../constants/user.constants.js';
 import { AUDIT_ACTIONS } from '../constants/settings.constants.js';
+import { parsePaginationQuery, buildPaginationMeta } from '../utils/pagination.util.js';
 import logger from '../config/logger.js';
+
+const customerLookupMap = async (userIds = []) => {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  if (!uniqueIds.length) return {};
+  const customers = await Customer.find(
+    { customer_id: { $in: uniqueIds }, is_deleted: { $ne: true } },
+    { customer_id: 1, name: 1, email: 1, phone: 1, _id: 0 },
+  ).lean();
+  return customers.reduce((acc, customer) => {
+    acc[customer.customer_id] = customer;
+    return acc;
+  }, {});
+};
 
 export const getDashboardStats = async () => {
   try {
@@ -92,4 +109,129 @@ export const getDashboardStats = async () => {
   }
 };
 
-export default { getDashboardStats };
+export const listCarts = async (query = {}) => {
+  const { page, limit, skip } = parsePaginationQuery(query, 20);
+  const [items, total, withItems] = await Promise.all([
+    Cart.find({})
+      .sort({ updated_at: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    Cart.countDocuments({}),
+    Cart.countDocuments({ 'items.0': { $exists: true } }),
+  ]);
+
+  const customers = await customerLookupMap(items.map((cart) => cart.user_id));
+  const carts = items.map((cart) => {
+    const customer = customers[cart.user_id] || {};
+    return {
+      cart_id: cart.cart_id,
+      user_id: cart.user_id,
+      customer_name: customer.name || null,
+      customer_email: customer.email || null,
+      customer_phone: customer.phone || null,
+      items: cart.items || [],
+      item_count: (cart.items || []).length,
+      coupon_code: cart.coupon_code || null,
+      created_at: cart.created_at,
+      updated_at: cart.updated_at,
+    };
+  });
+
+  return {
+    carts,
+    stats: {
+      total,
+      with_items: withItems,
+      empty: Math.max(0, total - withItems),
+    },
+    pagination: buildPaginationMeta({ page, limit, count: carts.length, total }),
+  };
+};
+
+export const getCartById = async (cartId) => {
+  const cart = await Cart.findOne({ cart_id: cartId }).lean();
+  if (!cart) return null;
+  const customers = await customerLookupMap([cart.user_id]);
+  const customer = customers[cart.user_id] || {};
+  return {
+    cart_id: cart.cart_id,
+    user_id: cart.user_id,
+    customer_name: customer.name || null,
+    customer_email: customer.email || null,
+    customer_phone: customer.phone || null,
+    items: cart.items || [],
+    item_count: (cart.items || []).length,
+    coupon_code: cart.coupon_code || null,
+    created_at: cart.created_at,
+    updated_at: cart.updated_at,
+  };
+};
+
+export const listWishlists = async (query = {}) => {
+  const { page, limit, skip } = parsePaginationQuery(query, 20);
+  const [items, total, withItems] = await Promise.all([
+    Wishlist.find({})
+      .sort({ updated_at: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    Wishlist.countDocuments({}),
+    Wishlist.countDocuments({ 'items.0': { $exists: true } }),
+  ]);
+
+  const customers = await customerLookupMap(items.map((wishlist) => wishlist.user_id));
+  const wishlists = items.map((wishlist) => {
+    const customer = customers[wishlist.user_id] || {};
+    const itemCount = (wishlist.items || []).length;
+    return {
+      wishlist_id: wishlist.wishlist_id,
+      user_id: wishlist.user_id,
+      customer_name: customer.name || null,
+      customer_email: customer.email || null,
+      customer_phone: customer.phone || null,
+      items: wishlist.items || [],
+      item_count: itemCount,
+      created_at: wishlist.created_at,
+      updated_at: wishlist.updated_at,
+    };
+  });
+
+  const totalItems = wishlists.reduce((sum, row) => sum + (row.item_count || 0), 0);
+
+  return {
+    wishlists,
+    stats: {
+      total,
+      with_items: withItems,
+      total_items: totalItems,
+    },
+    pagination: buildPaginationMeta({ page, limit, count: wishlists.length, total }),
+  };
+};
+
+export const getWishlistById = async (wishlistId) => {
+  const wishlist = await Wishlist.findOne({ wishlist_id: wishlistId }).lean();
+  if (!wishlist) return null;
+  const customers = await customerLookupMap([wishlist.user_id]);
+  const customer = customers[wishlist.user_id] || {};
+  return {
+    wishlist_id: wishlist.wishlist_id,
+    user_id: wishlist.user_id,
+    customer_name: customer.name || null,
+    customer_email: customer.email || null,
+    customer_phone: customer.phone || null,
+    items: wishlist.items || [],
+    item_count: (wishlist.items || []).length,
+    created_at: wishlist.created_at,
+    updated_at: wishlist.updated_at,
+  };
+};
+
+export default {
+  getDashboardStats,
+  listCarts,
+  getCartById,
+  listWishlists,
+  getWishlistById,
+};

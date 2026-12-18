@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import { isValidIndianMobile, normalizeIndianPhone } from '../utils/phone.util.js';
+
+const indianPhoneSchema = z
+  .string()
+  .min(10, 'Enter a valid 10-digit Indian mobile number')
+  .refine((value) => isValidIndianMobile(value), {
+    message: 'Enter a valid 10-digit Indian mobile number starting with 6–9',
+  })
+  .transform((value) => normalizeIndianPhone(value));
 
 export const validate = (schema) => (req, res, next) => {
   try {
@@ -23,9 +32,17 @@ export const registerSchema = z.object({
   body: z.object({
     name: z.string().min(2, 'Name must be at least 2 characters'),
     email: z.string().email('Valid email is required'),
-    phone: z.string().min(10, 'Valid phone number is required'),
+    phone: indianPhoneSchema,
     password: z.string().min(8, 'Password must be at least 8 characters'),
     // role_id intentionally omitted from public registration to prevent privilege escalation
+  }),
+});
+
+export const customerSendOtpSchema = z.object({
+  body: z.object({
+    name: z.string().min(2, 'Name must be at least 2 characters'),
+    email: z.string().email('Valid email is required'),
+    phone: indianPhoneSchema,
   }),
 });
 
@@ -33,26 +50,68 @@ export const customerRegisterSchema = z.object({
   body: z.object({
     name: z.string().min(2, 'Name must be at least 2 characters'),
     email: z.string().email('Valid email is required'),
-    phone: z.string().min(10, 'Valid phone number is required'),
+    phone: indianPhoneSchema,
     password: z.string().min(8, 'Password must be at least 8 characters'),
     preferred_language: z.enum(['en', 'kn', 'hi']).optional(),
+    otp: z.string().regex(/^\d{6}$/, 'Enter the 6-digit OTP sent to your email'),
   }),
 });
 
 export const updateProfileSchema = z.object({
   body: z.object({
     name: z.string().min(2).optional(),
-    phone: z.string().min(10).optional(),
+    phone: indianPhoneSchema.optional(),
     preferred_language: z.enum(['en', 'kn', 'hi']).optional(),
     profile_image: z.string().nullable().optional(),
   }),
 });
 
 export const loginSchema = z.object({
-  body: z.object({
-    email: z.string().email('Valid email is required'),
-    password: z.string().min(1, 'Password is required'),
-  }),
+  body: z
+    .object({
+      /** Preferred: email or 10-digit Indian mobile */
+      identifier: z.string().optional(),
+      email: z.string().optional(),
+      phone: z.string().optional(),
+      password: z.string().min(1, 'Password is required'),
+    })
+    .superRefine((data, ctx) => {
+      const identifier = (data.identifier || data.email || data.phone || '').trim();
+      if (!identifier) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Email or phone number is required',
+          path: ['identifier'],
+        });
+        return;
+      }
+      if (identifier.includes('@')) {
+        const emailCheck = z.string().email().safeParse(identifier);
+        if (!emailCheck.success) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Enter a valid email address',
+            path: ['identifier'],
+          });
+        }
+        return;
+      }
+      if (!isValidIndianMobile(identifier)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a valid 10-digit Indian mobile number',
+          path: ['identifier'],
+        });
+      }
+    })
+    .transform((data) => {
+      const raw = (data.identifier || data.email || data.phone || '').trim();
+      const identifier = raw.includes('@') ? raw.toLowerCase() : normalizeIndianPhone(raw);
+      return {
+        identifier,
+        password: data.password,
+      };
+    }),
 });
 
 export const forgotPasswordSchema = z.object({
@@ -77,6 +136,7 @@ export const refreshTokenSchema = z.object({
 export default {
   validate,
   registerSchema,
+  customerSendOtpSchema,
   customerRegisterSchema,
   updateProfileSchema,
   loginSchema,

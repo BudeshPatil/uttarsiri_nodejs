@@ -59,4 +59,32 @@ adminRoutes.get('/audit-logs', authenticateJWT, authorizeRole(['SUPER_ADMIN', 'A
  */
 adminRoutes.get('/system-settings', authenticateJWT, authorizeRole(['SUPER_ADMIN', 'ADMIN']), adminController.getSystemSettings);
 
+adminRoutes.get(
+  '/carts',
+  authenticateJWT,
+  authorizeRole(['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER']),
+  adminController.listCarts,
+);
+
+adminRoutes.get(
+  '/carts/:id',
+  authenticateJWT,
+  authorizeRole(['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER']),
+  adminController.getCartById,
+);
+
+adminRoutes.get(
+  '/wishlists',
+  authenticateJWT,
+  authorizeRole(['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER']),
+  adminController.listWishlists,
+);
+
+adminRoutes.get(
+  '/wishlists/:id',
+  authenticateJWT,
+  authorizeRole(['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER']),
+  adminController.getWishlistById,
+);
+
 export default adminRoutes;

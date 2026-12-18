@@ -1,6 +1,7 @@
 import dns from 'dns';
 import mongoose from 'mongoose';
 import logger from './logger.js';
+import { normalizeMongoUri, isLocalMongoUri } from '../utils/mongo.util.js';
 
 const ensureReliableDnsForAtlas = (uri) => {
   if (!uri.includes('mongodb+srv://')) return;
@@ -22,10 +23,13 @@ const connectDB = async () => {
       throw new Error('MONGODB_URI is not defined in environment variables');
     }
 
-    const trimmedUri = uri.trim();
+    const trimmedUri = normalizeMongoUri(uri);
     ensureReliableDnsForAtlas(trimmedUri);
 
-    const connect = await mongoose.connect(trimmedUri, { family: 4 });
+    const connect = await mongoose.connect(trimmedUri, {
+      family: 4,
+      retryWrites: !isLocalMongoUri(trimmedUri),
+    });
     logger.info('mongodb is connected successfully');
     return connect;
   } catch (err) {

@@ -36,6 +36,9 @@ import orderRoutes from './routes/order.routes.js';
 import vendorRoutes from './routes/vendor.routes.js';
 import paymentRoutes from './routes/payment.routes.js';
 import analyticsRoutes from './routes/analytics.routes.js';
+import customerRoutes from './routes/customer.routes.js';
+import customerGroupRoutes from './routes/customerGroup.routes.js';
+import configurationRoutes from './routes/configuration.routes.js';
 
 import { swaggerUi, swaggerSpec } from './docs/swagger.js';
 import requestLogger from './middlewares/requestLogger.middleware.js';
@@ -88,9 +91,12 @@ app.get('/api/health', (req, res) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/customers', customerRoutes);
+app.use('/api/customer-groups', customerGroupRoutes);
 app.use('/api/roles', roleRoutes);
 app.use('/api/permissions', permissionRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/configurations', configurationRoutes);
 app.use('/api/seo', seoRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/cms/pages', cmsRoutes);

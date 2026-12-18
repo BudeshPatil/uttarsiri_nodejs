@@ -5,6 +5,7 @@ import { authRateLimiter } from '../middlewares/rateLimiter.middleware.js';
 import {
   validate,
   registerSchema,
+  customerSendOtpSchema,
   customerRegisterSchema,
   updateProfileSchema,
   loginSchema,
@@ -44,9 +45,23 @@ authRoutes.post('/register', authRateLimiter, validate(registerSchema), authCont
 
 /**
  * @swagger
+ * /api/auth/customer/send-otp:
+ *   post:
+ *     summary: Send email OTP before customer registration
+ *     tags: [Auth]
+ */
+authRoutes.post(
+  '/customer/send-otp',
+  authRateLimiter,
+  validate(customerSendOtpSchema),
+  authController.sendCustomerRegistrationOtp,
+);
+
+/**
+ * @swagger
  * /api/auth/customer/register:
  *   post:
- *     summary: Register a storefront customer (auto-approved)
+ *     summary: Register a storefront customer (OTP verified, auto-approved)
  *     tags: [Auth]
  */
 authRoutes.post(

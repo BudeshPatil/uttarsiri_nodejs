@@ -28,11 +28,18 @@ export const USER_MESSAGES = {
 export const AUTH_MESSAGES = {
   REGISTER_SUCCESS: 'Registration successful. Awaiting admin approval.',
   CUSTOMER_REGISTER_SUCCESS: 'Customer account created successfully',
+  OTP_SENT: 'Verification code sent to your email',
   PROFILE_FETCHED: 'Profile fetched successfully',
   PROFILE_UPDATED: 'Profile updated successfully',
   LOGIN_SUCCESS: 'Login successful',
   LOGOUT_SUCCESS: 'Logout successful',
-  INVALID_CREDENTIALS: 'Invalid email or password',
+  INVALID_CREDENTIALS: 'Invalid email/phone or password',
+  EMAIL_ALREADY_REGISTERED:
+    'This email is already registered. Please log in, or use Forgot password if you need access again.',
+  PHONE_ALREADY_REGISTERED:
+    'This phone number is already registered. Please log in with your phone or email.',
+  ALREADY_REGISTERED_HINT:
+    'Account already exists. Log in with your email/phone, or verify again using OTP from the registration screen only for new accounts.',
   ACCOUNT_PENDING: 'Account pending admin approval',
   ACCOUNT_REJECTED: 'Account has been rejected',
   ACCOUNT_BLOCKED: 'Account has been blocked',

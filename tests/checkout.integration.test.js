@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import connectDB from '../config/database.js';
-import roleRepository from '../repositories/role.repository.js';
-import userRepository from '../repositories/user.repository.js';
+import customerRepository from '../repositories/customer.repository.js';
+import customerGroupRepository from '../repositories/customerGroup.repository.js';
 import productService from '../services/product.service.js';
 import categoryService from '../services/category.service.js';
 import inventoryService from '../services/inventory.service.js';
@@ -34,34 +34,36 @@ suite('checkout and cart integration', async (t) => {
   });
 
   await t.test('prepares customer, product stock and coupon', async () => {
-    let role = await roleRepository.getRoleByCode('CUSTOMER');
-    if (!role) {
-      role = await roleRepository.createRole({
-        role_name: 'Customer',
-        role_code: 'CUSTOMER',
-        description: 'Storefront customer',
-        permissions: [],
-        is_active: true,
+    let retailGroup = await customerGroupRepository.getGroupByCode('RETAIL');
+    if (!retailGroup) {
+      retailGroup = await customerGroupRepository.createGroup({
+        group_name: 'Retail',
+        group_code: 'RETAIL',
+        description: 'Default storefront shoppers',
+        discount_percent: 0,
+        display_order: 1,
       });
     }
 
     const email = `customer-${suffix}@uttarsiri.test`;
-    customer = await userRepository.createUser({
+    customer = await customerRepository.createCustomer({
       name: 'Test Customer',
       email,
       phone: `9${String(suffix).slice(-9)}`,
       password: await hashPassword('Password@123'),
-      role_id: role.role_id,
-      status: 'approved',
+      customer_group_id: retailGroup.group_id,
+      status: 'active',
       preferred_language: 'en',
     });
+    // Commerce modules still key by user_id (= customer_id).
+    customer.user_id = customer.customer_id;
 
     const category = await categoryService.createCategory(
       {
         name_en: `Checkout Cat ${suffix}`,
         status: 'active',
       },
-      customer.user_id,
+      customer.customer_id,
     );
 
     const product = await productService.createProduct(
