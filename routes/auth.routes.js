@@ -1,5 +1,6 @@
 import express from 'express';
 import authController from '../controllers/auth.controller.js';
+import socialAuthController from '../controllers/socialAuth.controller.js';
 import { authenticateJWT } from '../middlewares/auth.middleware.js';
 import { authRateLimiter } from '../middlewares/rateLimiter.middleware.js';
 import {
@@ -12,6 +13,9 @@ import {
   forgotPasswordSchema,
   resetPasswordSchema,
   refreshTokenSchema,
+  socialTicketSchema,
+  facebookAuthSchema,
+  socialLinkSchema,
 } from '../validators/auth.validator.js';
 
 const authRoutes = express.Router();
@@ -72,7 +76,23 @@ authRoutes.post(
 );
 
 authRoutes.get('/me', authenticateJWT, authController.getProfile);
+authRoutes.get('/profile', authenticateJWT, authController.getProfile);
 authRoutes.put('/me', authenticateJWT, validate(updateProfileSchema), authController.updateProfile);
+
+authRoutes.get('/google', authRateLimiter, socialAuthController.startGoogle);
+authRoutes.get('/google/callback', socialAuthController.googleCallback);
+authRoutes.get('/facebook', authRateLimiter, socialAuthController.startFacebook);
+authRoutes.get('/facebook/callback', socialAuthController.facebookCallback);
+authRoutes.post('/facebook', authRateLimiter, validate(facebookAuthSchema), socialAuthController.facebookLogin);
+authRoutes.post('/social/exchange', authRateLimiter, validate(socialTicketSchema), socialAuthController.exchangeTicket);
+authRoutes.get('/social/links', authenticateJWT, socialAuthController.listLinks);
+authRoutes.post(
+  '/social/:provider/link',
+  authenticateJWT,
+  authRateLimiter,
+  validate(socialLinkSchema),
+  socialAuthController.startLink,
+);
 
 /**
  * @swagger
@@ -158,5 +178,6 @@ authRoutes.post('/forgot-password', authRateLimiter, validate(forgotPasswordSche
 authRoutes.post('/reset-password', authRateLimiter, validate(resetPasswordSchema), authController.resetPassword);
 
 authRoutes.post('/refresh', authRateLimiter, validate(refreshTokenSchema), authController.refresh);
+authRoutes.post('/refresh-token', authRateLimiter, validate(refreshTokenSchema), authController.refresh);
 
 export default authRoutes;

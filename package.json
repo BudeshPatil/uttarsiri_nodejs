@@ -13,7 +13,7 @@
     "dev": "node --watch server.js",
     "seed": "node scripts/seed.js",
     "test": "node --test tests/**/*.test.js",
-    "test:unit": "node --test tests/i18n.util.test.js tests/pricing.util.test.js tests/payment.signature.test.js",
+    "test:unit": "node --test tests/i18n.util.test.js tests/pricing.util.test.js tests/payment.signature.test.js tests/socialAuth.unit.test.js",
     "test:integration": "node --test tests/commerce.integration.test.js tests/checkout.integration.test.js tests/vendor.integration.test.js"
   },
   "dependencies": {
@@ -24,6 +24,7 @@
     "express": "^5.2.1",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.2.0",
+    "jose": "^6.3.1",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.9.1",
     "multer": "^1.4.5-lts.2",

@@ -382,6 +382,10 @@ export const login = async ({ identifier, email, phone, password }) => {
       throw new AppError(AUTH_MESSAGES.INVALID_CREDENTIALS, HTTP_STATUS.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED);
     }
 
+    if (!account.password) {
+      throw new AppError(AUTH_MESSAGES.INVALID_CREDENTIALS, HTTP_STATUS.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED);
+    }
+
     const isValid = await comparePassword(password, account.password);
     if (!isValid) {
       throw new AppError(AUTH_MESSAGES.INVALID_CREDENTIALS, HTTP_STATUS.UNAUTHORIZED, ERROR_CODES.UNAUTHORIZED);
@@ -599,6 +603,8 @@ export const refresh = async ({ refreshToken }) => {
   }
 };
 
+export { issueTokensForCustomer };
+
 export default {
   register,
   sendCustomerRegistrationOtp,
@@ -610,4 +616,5 @@ export default {
   forgotPassword,
   resetPassword,
   refresh,
+  issueTokensForCustomer,
 };

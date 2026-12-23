@@ -66,6 +66,37 @@ export const updateProfileSchema = z.object({
   }),
 });
 
+export const socialTicketSchema = z.object({
+  body: z.object({
+    ticket: z.string().min(16, 'Login ticket is required'),
+  }),
+});
+
+export const facebookAuthSchema = z.object({
+  body: z
+    .object({
+      code: z.string().min(1).optional(),
+      state: z.string().min(8).optional(),
+      locale: z.enum(['en', 'kn', 'hi']).optional(),
+      next: z.string().optional(),
+    })
+    .optional()
+    .default({}),
+});
+
+export const socialLinkSchema = z.object({
+  params: z.object({
+    provider: z.enum(['google', 'facebook']),
+  }),
+  body: z
+    .object({
+      locale: z.enum(['en', 'kn', 'hi']).optional(),
+      next: z.string().optional(),
+    })
+    .optional()
+    .default({}),
+});
+
 export const loginSchema = z.object({
   body: z
     .object({
@@ -143,4 +174,7 @@ export default {
   forgotPasswordSchema,
   resetPasswordSchema,
   refreshTokenSchema,
+  socialTicketSchema,
+  facebookAuthSchema,
+  socialLinkSchema,
 };
