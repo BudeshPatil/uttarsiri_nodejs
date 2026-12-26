@@ -15,6 +15,7 @@ const categorySchema = new mongoose.Schema(
     description_kn: { type: String, default: '' },
     description_hi: { type: String, default: '' },
     image: { type: String, default: '' },
+    gallery_images: { type: [String], default: [] },
     display_order: { type: Number, default: 0 },
     status: { type: String, default: CATEGORY_STATUS.ACTIVE },
     created_at: { type: String },
@@ -48,6 +49,9 @@ export const buildCategory = (data, createdBy = null) => {
     description_kn: String(data.description_kn || '').trim(),
     description_hi: String(data.description_hi || '').trim(),
     image: String(data.image || '').trim(),
+    gallery_images: Array.isArray(data.gallery_images)
+      ? data.gallery_images.map((item) => String(item || '').trim()).filter(Boolean)
+      : [],
     display_order: Number.isFinite(Number(data.display_order)) ? Number(data.display_order) : 0,
     status: data.status || CATEGORY_STATUS.ACTIVE,
     created_at: data.created_at || now,

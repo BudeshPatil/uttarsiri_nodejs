@@ -14,6 +14,7 @@ const subcategoryBody = z
     description_kn: z.string().optional(),
     description_hi: z.string().optional(),
     image: z.string().optional(),
+    gallery_images: z.array(z.string()).optional(),
     display_order: z.number().int().optional(),
     status: z.enum(['active', 'inactive']).optional(),
   })

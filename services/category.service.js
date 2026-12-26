@@ -10,11 +10,24 @@ import { localizeMany, withLocalizedFields, normalizeLanguage } from '../utils/i
 import { slugify } from '../utils/slug.util.js';
 import logger from '../config/logger.js';
 
+const normalizeGalleryImages = (value) => {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item || '').trim()).filter(Boolean);
+};
+
+const withGalleryImages = (category) => {
+  if (!category) return category;
+  return {
+    ...category,
+    gallery_images: normalizeGalleryImages(category.gallery_images),
+  };
+};
+
 const localizeCategory = (category, language) =>
-  withLocalizedFields(category, ['name', 'description'], language);
+  withLocalizedFields(withGalleryImages(category), ['name', 'description'], language);
 
 const buildTree = (categories, language) => {
-  const localized = localizeMany(categories, ['name', 'description'], language);
+  const localized = localizeMany(categories.map(withGalleryImages), ['name', 'description'], language);
   const byParent = new Map();
 
   for (const category of localized) {
@@ -188,7 +201,7 @@ export const getAllCategories = async (query = {}) => {
         skip: 0,
       });
       return {
-        categories: buildTree(all.items, language),
+        categories: buildTree(all.items.map(withGalleryImages), language),
         pagination: buildPaginationMeta({
           page: 1,
           limit: all.items.length || 1,
@@ -199,7 +212,7 @@ export const getAllCategories = async (query = {}) => {
     }
 
     return {
-      categories: localizeMany(result.items, ['name', 'description'], language),
+      categories: localizeMany(result.items.map(withGalleryImages), ['name', 'description'], language),
       pagination: buildPaginationMeta({
         page,
         limit,
@@ -221,10 +234,10 @@ export const getPublicCategories = async (query = {}) => {
     });
 
     if (query.tree === 'false') {
-      return { categories: localizeMany(result.items, ['name', 'description'], language) };
+      return { categories: localizeMany(result.items.map(withGalleryImages), ['name', 'description'], language) };
     }
 
-    return { categories: buildTree(result.items, language) };
+    return { categories: buildTree(result.items.map(withGalleryImages), language) };
   } catch (error) {
     logger.error('getPublicCategories service failed', { error: error.message });
     throw error;
@@ -247,7 +260,7 @@ export const getCategoryById = async (categoryId, query = {}) => {
 
     return {
       ...localizeCategory(category, language),
-      children: localizeMany(children.items, ['name', 'description'], language),
+      children: localizeMany(children.items.map(withGalleryImages), ['name', 'description'], language),
     };
   } catch (error) {
     logger.error('getCategoryById service failed', { error: error.message, categoryId });
@@ -278,6 +291,9 @@ export const updateCategory = async (categoryId, payload, userId) => {
     }
 
     const updates = { ...payload, updated_by: userId };
+    if (payload.gallery_images !== undefined) {
+      updates.gallery_images = normalizeGalleryImages(payload.gallery_images);
+    }
 
     if (payload.category_slug || payload.name_en) {
       const slug = payload.category_slug
